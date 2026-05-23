@@ -1,13 +1,12 @@
-# meta developer: @your_nick
-# meta desc: ИИ-ассистент на базе Google Gemini (бесплатный API)
+# meta developer: @spylaq
+# meta desc: ИИ-ассистент на OpenRouter (бесплатные модели)
 
 from .. import loader, utils
 import aiohttp
-import json
 
 @loader.tds
 class AIGeminiMod(loader.Module):
-    """ИИ-ассистент на Google Gemini — бесплатно"""
+    """ИИ-ассистент на OpenRouter — бесплатно"""
 
     strings = {"name": "AIGemini"}
 
@@ -16,13 +15,13 @@ class AIGeminiMod(loader.Module):
             loader.ConfigValue(
                 "api_key",
                 "",
-                "API ключ от Google AI Studio (aistudio.google.com)",
+                "API ключ от openrouter.ai/settings/keys",
                 validator=loader.validators.Hidden()
             ),
             loader.ConfigValue(
                 "model",
-                "gemini-1.5-flash",
-                "Модель Gemini (gemini-1.5-flash — бесплатная)",
+                "meta-llama/llama-3.1-8b-instruct:free",
+                "Модель (бесплатные: meta-llama/llama-3.1-8b-instruct:free)",
             ),
             loader.ConfigValue(
                 "system_prompt",
@@ -30,91 +29,85 @@ class AIGeminiMod(loader.Module):
                 "Системный промпт для ИИ",
             ),
         )
-        self._history = {}  # история диалога по chat_id
+        self._history = {}
 
-    async def _ask_gemini(self, prompt: str, chat_id: int) -> str:
-        """Отправляет запрос к Gemini API с историей диалога"""
+    async def _ask_ai(self, prompt: str, chat_id: int) -> str:
         api_key = self.config["api_key"]
         if not api_key:
             return "❌ API ключ не задан! Напиши .config AIGemini и вставь ключ."
 
-        model = self.config["model"]
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={api_key}"
-        )
-
-        # Инициализируем историю для этого чата
         if chat_id not in self._history:
             self._history[chat_id] = []
 
-        # Добавляем сообщение пользователя в историю
         self._history[chat_id].append({
             "role": "user",
-            "parts": [{"text": prompt}]
+            "content": prompt
         })
 
+        messages = [
+            {"role": "system", "content": self.config["system_prompt"]}
+        ] + self._history[chat_id]
+
         payload = {
-            "system_instruction": {
-                "parts": [{"text": self.config["system_prompt"]}]
-            },
-            "contents": self._history[chat_id],
-            "generationConfig": {
-                "temperature": 0.7,
-                "maxOutputTokens": 1024,
-            }
+            "model": self.config["model"],
+            "messages": messages,
+            "max_tokens": 1024,
+        }
+
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://hikka.io",
+            "X-Title": "Hikka Userbot",
         }
 
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload) as resp:
+            async with session.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                json=payload,
+                headers=headers
+            ) as resp:
                 if resp.status != 200:
                     error = await resp.text()
-                    return f"❌ Ошибка API ({resp.status}): {error[:200]}"
-
+                    return f"❌ Ошибка API ({resp.status}): {error[:300]}"
                 data = await resp.json()
 
         try:
-            answer = data["candidates"][0]["content"]["parts"][0]["text"]
+            answer = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError):
-            return "❌ Не удалось получить ответ от Gemini"
+            return f"❌ Неожиданный ответ: {str(data)[:200]}"
 
-        # Добавляем ответ модели в историю
         self._history[chat_id].append({
-            "role": "model",
-            "parts": [{"text": answer}]
+            "role": "assistant",
+            "content": answer
         })
 
-        # Ограничиваем историю последними 20 сообщениями (10 диалогов)
         if len(self._history[chat_id]) > 20:
             self._history[chat_id] = self._history[chat_id][-20:]
 
         return answer
 
     async def aicmd(self, message):
-        """.ai <вопрос> — спросить ИИ (с памятью диалога)"""
+        """.ai <вопрос> — спросить ИИ"""
         args = utils.get_args_raw(message)
         if not args:
-            return await utils.answer(message, "❌ Напиши вопрос после команды: .ai Что такое Python?")
+            return await utils.answer(message, "❌ Напиши вопрос: .ai Что такое Python?")
 
         await utils.answer(message, "🤔 Думаю...")
-
-        chat_id = message.chat_id
-        answer = await self._ask_gemini(args, chat_id)
-
-        await utils.answer(message, f"🤖 <b>Gemini:</b>\n\n{answer}")
+        answer = await self._ask_ai(args, message.chat_id)
+        await utils.answer(message, f"🤖 <b>AI:</b>\n\n{answer}")
 
     async def airesetcmd(self, message):
-        """.aireset — сбросить историю диалога в этом чате"""
-        chat_id = message.chat_id
-        self._history[chat_id] = []
-        await utils.answer(message, "🔄 История диалога сброшена!")
+        """.aireset — сбросить историю диалога"""
+        self._history[message.chat_id] = []
+        await utils.answer(message, "🔄 История сброшена!")
 
     async def aimodecmd(self, message):
-        """.aimode — показать текущую модель и системный промпт"""
+        """.aimode — показать настройки"""
         await utils.answer(
             message,
-            f"⚙️ <b>Настройки AIGemini:</b>\n\n"
+            f"⚙️ <b>Настройки:</b>\n\n"
             f"🧠 Модель: <code>{self.config['model']}</code>\n"
             f"📝 Промпт: {self.config['system_prompt']}"
         )
-      
+        
